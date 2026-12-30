@@ -8,7 +8,7 @@ it on, type once, and the same input lands in all panes at the same time.
 
 - **One-key toggle** — turn synchronization on/off per GUI window (default
   `CTRL+SHIFT+E`).
-- **Status indicator** — an optional `⟳ SYNC` badge in the right status bar
+- **Status indicator** — an optional `SYNC` badge in the right status bar
   while sync is active.
 - **Border highlight** — optionally recolor the window border _and_ pane split
   lines while sync is active for a second, hard-to-miss visual cue.
@@ -50,7 +50,7 @@ return config
 ```
 
 That's it. Press **`CTRL+SHIFT+E`** to toggle synchronization for the current
-window. While it's on, the `⟳ SYNC` indicator appears at the right of the status
+window. While it's on, the `SYNC` indicator appears at the right of the status
 bar and every key you type is sent to all panes in the tab.
 
 ## Configuration
@@ -64,7 +64,7 @@ is optional and falls back to the default below.
 | `toggle_key`      | `"E"`           | Key that toggles synchronization.                                                                                        |
 | `toggle_mods`     | `"CTRL\|SHIFT"` | Modifiers for the toggle key. Must not collide with a mirrored key (see [Caveats](#caveats)).                            |
 | `indicator`       | `false`         | Show the right-status indicator while sync is active. Set `false` to manage it yourself.                                 |
-| `status_text`     | `"⟳ SYNC"`      | Text shown in the indicator.                                                                                             |
+| `status_text`     | `"SYNC"`      | Text shown in the indicator.                                                                                             |
 | `indicator_color` | `"Red"`         | Color for the indicator text (ANSI color name or `#rrggbb` hex).                                                         |
 | `border`          | `false`         | Recolor the window border and pane splits while sync is active. Set `true` to enable.                                    |
 | `border_color`    | `"Red"`         | Color for the border and pane splits while sync is active (used when `border = true`).                                   |

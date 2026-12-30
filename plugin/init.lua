@@ -233,7 +233,7 @@ local default_config = {
 	toggle_mods = "CTRL|SHIFT",
 	-- Show a right-status indicator while sync is active.
 	indicator = false,
-	status_text = "⟳ SYNC",
+	status_text = "SYNC",
 	indicator_color = "Red",
 	-- Changed the boarder color of the panes while sync is active.
 	border = false,
@@ -511,42 +511,72 @@ local function update_status_bar(window)
 			{ Attribute = { Intensity = "Bold" } },
 			{ Text = " " .. cfg.status_text .. " " },
 		}))
+	else
+		window:set_right_status("")
 	end
 end
 
+-- Applies config overrides for the border and for forcing the tab bar visible
+-- (the right status lives in the tab bar, which is hidden with a single tab
+-- when hide_tab_bar_if_only_one_tab is set). Only calls set_config_overrides
+-- when the desired overrides change, since each call reloads the window config.
 ---@param window Window
-local function update_status_border(window)
+local function update_overrides(window)
 	local cfg = M._cfg
-	if not cfg or not cfg.border then
+	if not cfg or not (cfg.border or cfg.indicator) then
 		return
 	end
-	if is_enabled(window:window_id()) then
-		local run_cfg = window:effective_config()
-		M._win_frame = run_cfg.window_frame or {}
-		local colors = run_cfg.colors or {}
-		M._split = colors.split or nil
-		window:set_config_overrides({
-			colors = {
-				split = cfg.border_color or "#ab4444",
-			},
-			window_frame = {
-				border_left_color = cfg.border_color or "#ab4444",
-				border_right_color = cfg.border_color or "#ab4444",
-				border_bottom_color = cfg.border_color or "#ab4444",
-				border_top_color = cfg.border_color or "#ab4444",
-				border_left_width = M._win_frame.border_left_width or "0.5cell",
-				border_right_width = M._win_frame.border_right_width or "0.5cell",
-				border_bottom_height = M._win_frame.border_bottom_height or "0.25cell",
-				border_top_height = M._win_frame.border_top_height or "0.25cell",
-			},
-		})
-	else
-		local overrides = { window_frame = M._win_frame }
-		if M._split then
-			overrides.colors = { split = M._split }
-		end
-		window:set_config_overrides(overrides)
+	local id = tostring(window:window_id())
+	local on = is_enabled(window:window_id())
+	local state = wezterm.GLOBAL.sync_panes_overrides or {}
+	wezterm.GLOBAL.sync_panes_overrides = state
+	if (state[id] or false) == on then
+		return
 	end
+	state[id] = on
+	wezterm.GLOBAL.sync_panes_overrides = state
+
+	local overrides = window:get_config_overrides() or {}
+	local run_cfg = window:effective_config()
+	local saved = wezterm.GLOBAL.sync_panes_saved or {}
+	wezterm.GLOBAL.sync_panes_saved = saved
+
+	if on then
+		saved[id] = {
+			window_frame = run_cfg.window_frame or {},
+			split = (run_cfg.colors or {}).split,
+			hide_tab_bar = run_cfg.hide_tab_bar_if_only_one_tab,
+		}
+		wezterm.GLOBAL.sync_panes_saved = saved
+		if cfg.indicator and saved[id].hide_tab_bar then
+			overrides.hide_tab_bar_if_only_one_tab = false
+		end
+		if cfg.border then
+			local color = cfg.border_color or "#ab4444"
+			local f = saved[id].window_frame
+			overrides.colors = { split = color }
+			overrides.window_frame = {
+				border_left_color = color,
+				border_right_color = color,
+				border_bottom_color = color,
+				border_top_color = color,
+				border_left_width = f.border_left_width or "0.5cell",
+				border_right_width = f.border_right_width or "0.5cell",
+				border_bottom_height = f.border_bottom_height or "0.25cell",
+				border_top_height = f.border_top_height or "0.25cell",
+			}
+		end
+	else
+		local sv = saved[id] or {}
+		if cfg.indicator then
+			overrides.hide_tab_bar_if_only_one_tab = nil
+		end
+		if cfg.border then
+			overrides.window_frame = sv.window_frame
+			overrides.colors = sv.split and { split = sv.split } or nil
+		end
+	end
+	window:set_config_overrides(overrides)
 end
 
 -- ---------------------------------------------------------------------------
@@ -571,10 +601,11 @@ M.toggle = wezterm.action_callback(function(window, pane)
 			pane
 		)
 		update_status_bar(window)
-		update_status_border(window)
+		update_overrides(window)
 	else
 		window:perform_action("PopKeyTable", pane)
-		update_status_border(window)
+		update_status_bar(window)
+		update_overrides(window)
 	end
 
 	wezterm.emit("update-status", window, pane)
@@ -594,8 +625,23 @@ end
 
 -- Registered once at module load time (the plugin module is cached, so this
 -- does not accumulate duplicate handlers across config reloads).
-wezterm.on("update-status", function(window, _)
+wezterm.on("update-status", function(window, pane)
 	update_status_bar(window)
+	update_overrides(window)
+	-- set_config_overrides (used by the border indicator) reloads the window
+	-- config, which drops the active key table. Re-activate it if needed.
+	local cfg = M._cfg
+	if cfg and is_enabled(window:window_id()) and window:active_key_table() ~= cfg.key_table_name then
+		window:perform_action(
+			act.ActivateKeyTable({
+				name = cfg.key_table_name,
+				one_shot = false,
+				until_unknown = false,
+				prevent_fallback = false,
+			}),
+			pane or window:active_pane()
+		)
+	end
 end)
 
 ---@param config Config
