@@ -67,6 +67,11 @@ M._cfg = nil
 -- can trigger a refresh when the border color needs to change.
 M._win_frame = nil
 
+-- Per-window quick select state: { pane_id = integer, typed = string }.
+-- Present only while a quick select that was started from sync mode is open.
+---@type table<integer, { pane_id: integer, typed: string }>
+M._qs = {}
+
 --- M._split is used to track the current split color for status updates, so we can
 --- trigger a refresh when the border color needs to change.
 M._split = nil
@@ -273,11 +278,67 @@ end
 -- Broadcasting
 -- ---------------------------------------------------------------------------
 
+-- Quick select is an overlay that aliases the pane id of the pane it covers, so
+-- it cannot be detected directly. Instead sync mode starts it itself (see
+-- M._start_quick_select) and tracks it here. While one is open, keys go only to
+-- it (the overlay receives them via SendKey on the active pane).
+
+-- Closes the quick select tracked in `qs` when it lives in a pane other than the
+-- active `pane`, by focusing that pane, sending Escape, and focusing back.
+---@param window Window
+---@param pane Pane
+---@param qs { pane_id: integer, typed: string }
+local function close_other_quick_select(window, pane, qs)
+	pcall(function()
+		local other = wezterm.mux.get_pane(qs.pane_id)
+		if other then
+			other:activate()
+			window:perform_action(act.SendKey({ key = "Escape" }), other)
+			pane:activate()
+		end
+	end)
+end
+
+---@param window Window
+---@param pane Pane
+---@param key string
+---@param mods string?
+---@return boolean handled
+local function quick_select_input(window, pane, key, mods)
+	local wid = window:window_id()
+	local qs = M._qs[wid]
+	if not qs then
+		return false
+	end
+	if qs.pane_id ~= pane:pane_id() then
+		-- Another pane is in quick select: close it, then sync as usual.
+		M._qs[wid] = nil
+		close_other_quick_select(window, pane, qs)
+		return false
+	end
+	if key == "Escape" then
+		M._qs[wid] = nil
+	elseif key == "Backspace" then
+		qs.typed = qs.typed:sub(1, -2)
+	elseif key == "u" and mods == "CTRL" then
+		qs.typed = ""
+	elseif #key == 1 and (mods == nil or mods == "SHIFT") then
+		qs.typed = qs.typed .. key
+	end
+	window:perform_action(act.SendKey({ key = key, mods = mods }), pane)
+	return true
+end
+
 -- Returns an action that writes `text` to every pane in the active tab.
 ---@param text string
+---@param key string
+---@param mods string?
 ---@return { EmitEvent: string }
-local function broadcast(text)
-	return wezterm.action_callback(function(window, _)
+local function broadcast(text, key, mods)
+	return wezterm.action_callback(function(window, pane)
+		if quick_select_input(window, pane, key, mods) then
+			return
+		end
 		local tab = window:active_tab()
 		if not tab then
 			return
@@ -316,7 +377,7 @@ local function build_key_table(cfg, keys)
 	---@param mods string?
 	---@param text string
 	local function add(key, mods, text)
-		t[#t + 1] = { key = key, mods = mods, action = broadcast(text) }
+		t[#t + 1] = { key = key, mods = mods, action = broadcast(text, key, mods) }
 	end
 
 	-- Printable ASCII (space .. '~'). With the default key_map_preference of
@@ -485,6 +546,38 @@ local function build_key_table(cfg, keys)
 		end
 	end
 
+	-- Quick select takes over the keyboard through an overlay, but the sync key
+	-- table sits in front of it and would swallow the hint keys. So launching
+	-- quick select ends synchronization first (press the toggle to resume).
+	local has_quick_select = false
+	for _, k in ipairs(keys) do
+		local a = k.action
+		if a == "QuickSelect" or (type(a) == "table" and (a["QuickSelect"] ~= nil or a["QuickSelectArgs"] ~= nil)) then
+			has_quick_select = true
+			t[#t + 1] = { key = k.key, mods = k.mods, action = M._leave_sync_then(a) }
+		end
+	end
+	if not has_quick_select then
+		t[#t + 1] = { key = " ", mods = "CTRL|SHIFT", action = M._leave_sync_then(act.QuickSelect) }
+	end
+
+	-- Start quick select from sync mode so we can route its keys (see above).
+	local has_quick_select = false
+	for _, k in ipairs(keys) do
+		local a = k.action
+		if a == "QuickSelect" or (type(a) == "table" and (a["QuickSelect"] ~= nil or a["QuickSelectArgs"] ~= nil)) then
+			has_quick_select = true
+			t[#t + 1] = { key = k.key, mods = k.mods, action = M._start_quick_select(a) }
+		end
+	end
+	if not has_quick_select then
+		-- The default binding is matched on the physical Space key, so cover
+		-- every way WezTerm may name it.
+		for _, name in ipairs({ "Space", " ", "phys:Space", "raw:65" }) do
+			t[#t + 1] = { key = name, mods = "CTRL|SHIFT", action = M._start_quick_select(nil) }
+		end
+	end
+
 	for type, enabled in pairs(default_clips_override) do
 		if enabled then
 			t[#t + 1] = clips_keys[type]
@@ -558,6 +651,7 @@ M.toggle = wezterm.action_callback(function(window, pane)
 	local cfg = M._cfg or default_config
 	local id = window:window_id()
 	local now_on = not is_enabled(id)
+	M._qs[id] = nil
 	set_enabled(id, now_on)
 
 	if now_on then
@@ -579,6 +673,60 @@ M.toggle = wezterm.action_callback(function(window, pane)
 
 	wezterm.emit("update-status", window, pane)
 end)
+
+-- Turn sync off, then run `action` (used for quick select, see build_key_table).
+---@param action any
+function M._leave_sync_then(action)
+	return wezterm.action_callback(function(window, pane)
+		if is_enabled(window:window_id()) then
+			set_enabled(window:window_id(), false)
+			window:perform_action("PopKeyTable", pane)
+			update_status_border(window)
+			wezterm.emit("update-status", window, pane)
+		end
+		window:perform_action(action, pane)
+	end)
+end
+
+-- Starts quick select in the active pane and tracks it. When a match is
+-- selected, it is copied (as quick select does by default); if it was selected
+-- with an uppercase hint (copy + paste), the text is also pasted into the other
+-- panes of the tab.
+---@param orig any
+function M._start_quick_select(orig)
+	local args = {}
+	if type(orig) == "table" and type(orig.QuickSelectArgs) == "table" then
+		for k, v in pairs(orig.QuickSelectArgs) do
+			args[k] = v
+		end
+	end
+	local user_action = args.action
+	args.skip_action_on_paste = false
+	args.action = wezterm.action_callback(function(window, pane)
+		local wid = window:window_id()
+		local qs = M._qs[wid]
+		M._qs[wid] = nil
+		local text = window:get_selection_text_for_pane(pane)
+		window:perform_action(user_action or act.CopyTo("ClipboardAndPrimarySelection"), pane)
+		if qs and text ~= "" and qs.typed ~= qs.typed:lower() then
+			local tab = window:active_tab()
+			for _, p in ipairs(tab and tab:panes() or {}) do
+				if p:pane_id() ~= pane:pane_id() then
+					p:send_paste(text)
+				end
+			end
+		end
+	end)
+	return wezterm.action_callback(function(window, pane)
+		local wid = window:window_id()
+		local existing = M._qs[wid]
+		if existing and existing.pane_id ~= pane:pane_id() then
+			close_other_quick_select(window, pane, existing)
+		end
+		M._qs[wid] = { pane_id = pane:pane_id(), typed = "" }
+		window:perform_action(act.QuickSelectArgs(args), pane)
+	end)
+end
 
 -- True if sync is currently enabled for the given GUI window. Useful for
 -- composing your own status bar when indicator = false.

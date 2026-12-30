@@ -114,6 +114,20 @@ sync.apply_to_config(config, {
 - Control sequences are broadcast too: pressing **`Ctrl+C`** while synced sends
   an interrupt to _all_ panes at once.
 
+### Quick select
+
+Quick select works while synced, in the active pane only:
+
+- Start it with your own `QuickSelect` / `QuickSelectArgs` binding, or the
+  default `CTRL+SHIFT+Space`. Sync stays on.
+- While it is open, keys (hint letters, Backspace, `Ctrl+U`, `Escape`) go only
+  to the quick select overlay and are not mirrored.
+- Selecting a lowercase hint copies the match, as usual.
+- Selecting an uppercase hint (copy and paste) pastes the match into the active
+  pane and also into every other pane in the tab.
+- If another pane is in quick select when you type, that quick select is closed
+  before the input is synced.
+
 ## Integrating with tabline
 
 If you use [`tabline.wez`](https://github.com/michaelbrusegard/tabline.wez), you
@@ -210,6 +224,10 @@ table.insert(config.keys, {
   combinations are never mirrored, which is why the default `CTRL+SHIFT+E` works.
   If you pick a different combination, make sure it isn't one of the broadcast
   keys.
+- **Quick select must be started from sync mode.** WezTerm gives Lua no way to
+  detect an open overlay, so the plugin tracks quick select itself. If you
+  close it without `Escape` or a selection (e.g. with the mouse), keys keep
+  going only to the active pane until you press `Escape` or toggle sync.
 - **Arrow keys use normal cursor mode.** Navigation keys are sent as
   _normal_-mode (not application-mode) cursor sequences. Full-screen TUIs that
   switch the terminal into application cursor mode may receive different bytes
