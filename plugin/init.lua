@@ -288,6 +288,21 @@ local function broadcast(text)
 	end)
 end
 
+---@param key string
+---@param mods string?
+local function broadcast_key(key, mods)
+	return wezterm.action_callback(function(window, _)
+		local tab = window:active_tab()
+		if not tab then
+			return
+		end
+		local action = act.SendKey({ key = key, mods = mods })
+		for _, p in ipairs(tab:panes()) do
+			window:perform_action(action, p)
+		end
+	end)
+end
+
 ---@param source ClipboardPasteDestination
 local function broadcast_paste(source)
 	return wezterm.action_callback(function(window, _)
@@ -362,16 +377,29 @@ local function build_key_table(cfg, keys)
 
 	-- Cursor / navigation keys. These are the *normal* (not application) cursor
 	-- mode CSI sequences -- see the caveat in the README about app cursor mode.
-	add("UpArrow", nil, "\27[A")
-	add("DownArrow", nil, "\27[B")
-	add("RightArrow", nil, "\27[C")
-	add("LeftArrow", nil, "\27[D")
-	add("Home", nil, "\27[H")
-	add("End", nil, "\27[F")
-	add("PageUp", nil, "\27[5~")
-	add("PageDown", nil, "\27[6~")
+	-- Sent via SendKey so WezTerm encodes them per target pane, honouring each
+	-- pane's application cursor mode (e.g. `less`, vim) and modifiers.
+	local nav_keys = {
+		"UpArrow",
+		"DownArrow",
+		"RightArrow",
+		"LeftArrow",
+		"Home",
+		"End",
+		"PageUp",
+		"PageDown",
+		"Delete",
+	}
+	local nav_mods = { nil, "CTRL", "ALT", "SHIFT", "CTRL|SHIFT", "CTRL|ALT" }
+	for _, k in ipairs(nav_keys) do
+		for i = 1, 6 do
+			local m = nav_mods[i]
+			if i == 1 or k:find("Arrow") or k == "Home" or k == "End" or k == "Delete" then
+				t[#t + 1] = { key = k, mods = m, action = broadcast_key(k, m) }
+			end
+		end
+	end
 	add("Insert", nil, "\27[2~")
-	add("Delete", nil, "\27[3~")
 
 	-- Function keys F1..F12 (xterm sequences).
 	local fkeys = {
